@@ -298,7 +298,11 @@
   .vbar button { background: color-mix(in srgb, var(--fg) 10%, transparent); border: 0; color: var(--fg); border-radius: 10px; padding: 8px 14px; font-size: 1rem; }
   .vbar .vt { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
   .vbar .pg { font-size: .8rem; opacity: .7; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
-  .pages { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 12px 0 40px; }
+  /* Zwei-Finger-Zoom übernimmt die Seite selbst (touch-action), damit weder Safari noch die HA-App
+     die Geste als Seiten-Zoom oder „Herunterziehen zum Neuladen“ verstehen */
+  .pages { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 12px 0 40px;
+    touch-action: pan-x pan-y; overscroll-behavior: contain; }
+  .viewer { overscroll-behavior: contain; }
   .page {
     margin: 0 auto 12px; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.35); position: relative;
   }
@@ -1368,10 +1372,52 @@ async function renderPage(el) {
   if (el._rendered !== el._width) renderPage(el);
 }
 
+const ZOOM_MIN = 0.5, ZOOM_MAX = 4;
+
+// ---------- Zwei-Finger-Zoom in der PDF-/Bild-Ansicht ----------
+{
+  const pages = $('#pages');
+  let pinch = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const mid = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+  pages.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2) return;
+    e.preventDefault();
+    const r = pages.getBoundingClientRect();
+    const m = mid(e.touches);
+    pinch = { d0: dist(e.touches), z0: zoom, mx: m.x - r.left, my: m.y - r.top,
+              cx: pages.scrollLeft + m.x - r.left, cy: pages.scrollTop + m.y - r.top };
+  }, { passive: false });
+  pages.addEventListener('touchmove', (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.z0 * dist(e.touches) / pinch.d0));
+    layout();  // nur Größen ändern; Seiten werden am Ende scharf neu gezeichnet
+    const f = zoom / pinch.z0;
+    pages.scrollLeft = pinch.cx * f - pinch.mx;
+    pages.scrollTop = pinch.cy * f - pinch.my;
+  }, { passive: false });
+  const end = (e) => {
+    if (!pinch || e.touches.length >= 2) return;
+    pinch = null;
+    store.set('zoom', zoom);
+    pageEls.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > -innerHeight && r.top < innerHeight * 2) renderPage(el);
+    });
+  };
+  pages.addEventListener('touchend', end);
+  pages.addEventListener('touchcancel', end);
+  // Safari (iOS) meldet Pinch zusätzlich als „gesture“-Ereignisse – Seiten-Zoom dort ebenfalls unterbinden
+  for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(ev, (e) => { if ($('#viewer').classList.contains('open')) e.preventDefault(); }, { passive: false });
+  }
+}
+
 function setZoom(z) {
   const pages = $('#pages');
   const ratio = pages.scrollTop / Math.max(1, pages.scrollHeight);
-  zoom = Math.min(3, Math.max(.5, z));
+  zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
   store.set('zoom', zoom);
   layout();
   pages.scrollTop = ratio * pages.scrollHeight;
